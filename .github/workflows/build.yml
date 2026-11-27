@@ -1,0 +1,101 @@
+name: Build QS Pill Module
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate sources
+        run: |
+          set -e
+          mkdir -p overlay_src/res/values module/system/product/overlay
+          cat > overlay_src/AndroidManifest.xml <<'XEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.dion.qspill.overlay">
+              <overlay
+                  android:targetPackage="com.android.systemui"
+                  android:isStatic="true"
+                  android:priority="999" />
+              <application android:hasCode="false" />
+          </manifest>
+          XEOF
+          cat > overlay_src/res/values/dimens.xml <<'XEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <dimen name="qs_tile_corner_radius_default">33dp</dimen>
+              <dimen name="qs_hl_tile_corner_radius_round_rect">33dp</dimen>
+              <dimen name="qs_hl_tile_corner_radius_semicircle">33dp</dimen>
+              <dimen name="classic_qs_hl_tile_corner_radius_round_rect">33dp</dimen>
+              <dimen name="classic_qs_hl_tile_corner_radius_semicircle">33dp</dimen>
+              <dimen name="oplus_qs_media_panel_bg_corner_radius">40dp</dimen>
+              <dimen name="brightness_toggle_slider_default_radius">28dp</dimen>
+          </resources>
+          XEOF
+          cat > module/module.prop <<'XEOF'
+          id=qs_pill
+          name=QS Pill Shape
+          version=1.0
+          versionCode=1
+          author=Dion
+          description=Membuat kartu Wi-Fi/Bluetooth, media, dan slider Quick Settings berbentuk pil (RRO SystemUI).
+          XEOF
+          cat > module/customize.sh <<'XEOF'
+          #!/system/bin/sh
+          SKIPUNZIP=0
+          APK="$MODPATH/system/product/overlay/QSPillOverlay.apk"
+          if [ ! -f "$APK" ]; then
+            ui_print "! QSPillOverlay.apk tidak ada."
+            abort "Instalasi dibatalkan"
+          fi
+          set_perm_recursive "$MODPATH/system" 0 0 0755 0644 u:object_r:system_file:s0
+          ui_print "- QS Pill terpasang. Reboot untuk menerapkan."
+          XEOF
+          cat > module/service.sh <<'XEOF'
+          #!/system/bin/sh
+          until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 3; done
+          sleep 5
+          cmd overlay enable --user 0 com.dion.qspill.overlay >/dev/null 2>&1
+          exit 0
+          XEOF
+
+      - name: Build overlay APK
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)/android.jar
+          echo "build-tools: $BT"; echo "android.jar: $JAR"
+          mkdir -p build/compiled
+          "$BT/aapt2" compile --dir overlay_src/res -o build/compiled
+
+          link() {
+            "$BT/aapt2" link -o build/unsigned.apk -I "$JAR" \
+              --manifest "$1" --min-sdk-version 30 --target-sdk-version 34 \
+              build/compiled/*.flat
+          }
+          if ! link overlay_src/AndroidManifest.xml; then
+            echo "::warning::isStatic tidak dikenal, memakai manifest non-statis"
+            sed '/android:isStatic/d' overlay_src/AndroidManifest.xml > build/manifest_nostatic.xml
+            link build/manifest_nostatic.xml
+          fi
+
+          keytool -genkeypair -keystore build/key.jks -storepass android -keypass android \
+            -alias qs -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=QSPill"
+          "$BT/apksigner" sign --ks build/key.jks --ks-pass pass:android --key-pass pass:android \
+            --out module/system/product/overlay/QSPillOverlay.apk build/unsigned.apk
+          "$BT/apksigner" verify module/system/product/overlay/QSPillOverlay.apk
+
+      - name: Package module zip
+        run: |
+          cd module
+          zip -r9 ../QS_Pill_Pova5.zip . -x '.*'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QS_Pill_Pova5
+          path: QS_Pill_Pova5.zip
